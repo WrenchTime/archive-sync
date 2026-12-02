@@ -36,3 +36,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
         run: bash dtc-catalog.sh ${{ inputs.dry_run && '--dry-run' || '' }}
+      # OBDb no longer publishes the index the app reads, so it is rebuilt
+      # here from the archive's signalsets, after the sync brought them in.
+      - name: OBDb index
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+        run: bash obdb-matrix.sh ${{ inputs.dry_run && '--dry-run' || '' }}
