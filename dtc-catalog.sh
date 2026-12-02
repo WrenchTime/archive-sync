@@ -41,11 +41,20 @@ git clone --quiet --depth 1 "https://github.com/$SOURCE.git" "$work/obdex"
 commit=$(git -C "$work/obdex" rev-parse HEAD)
 git clone --quiet "https://x-access-token:${GH_TOKEN}@github.com/$TARGET.git" "$work/out"
 
+count() { [[ -f "$1" ]] || { echo 0; return; }; bun -e "console.log(Object.keys(await Bun.file('$1').json()).length)"; }
+old_en=$(count "$work/out/dtc-generic-en.json")
+old_de=$(count "$work/out/dtc-generic-de.json")
+
 bun dtc-catalog.ts "$work/obdex/data/generic" "$work/out"
 
-count() { bun -e "console.log(Object.keys(await Bun.file('$1').json()).length)"; }
 en=$(count "$work/out/dtc-generic-en.json")
 de=$(count "$work/out/dtc-generic-de.json")
+# A catalog losing more than 5% of its codes is not published (the run
+# fails) until someone has looked: ACCEPT_SHRINK=1 lets it through.
+if [[ "${ACCEPT_SHRINK:-0}" != 1 ]] && (( en * 100 < old_en * 95 || de * 100 < old_de * 95 )); then
+    echo "DTC catalog NOT published: en $old_en -> $en, de $old_de -> $de codes (more than 5% lost)" >&2
+    exit 1
+fi
 
 cat > "$work/out/README.md" <<EOF
 # dtc-catalog

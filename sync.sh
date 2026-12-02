@@ -10,6 +10,12 @@
 # An upstream that disappears makes its fork's sync fail and leaves the fork
 # as it was on the last good run, which is the point of the archive.
 #
+# A fork whose data file would be damaged by the update stays where it is
+# ("quarantine", see guard_update): the file gone, no longer valid JSON, over
+# MAX_BYTES, or with fewer than MIN_KEPT_PERCENT of its entries. The run then
+# fails so the quarantine is noticed; once the change has been looked at, the
+# fork is let through with ACCEPT="<fork> ..." (workflow input `accept`).
+#
 # Needs GH_TOKEN: a fine-grained token owned by the archive organization with
 # Administration, Contents and Workflows read/write on all repositories.
 # Usage: sync.sh [--dry-run]
@@ -27,15 +33,24 @@ PRIORITY=(OBDb/obdb.community meatpiHQ/wican-fw foerbsnavi/OBDex)
 # Names the archive uses for itself; an upstream repository with one of these
 # names is forked as "<upstream owner>-<name>" instead.
 RESERVED=(.github archive-sync)
+# Forks whose content the archive now writes itself and never merges again:
+# obdb.community's upstream is gone and its index is rebuilt by obdb-matrix.sh.
+OWNED=(obdb.community)
 # GitHub stopped repository creation after about 275 in an hour (2026-10-29)
 # and let it go again 34 minutes later: 15 s between forks stays under it.
 FORK_PAUSE="${FORK_PAUSE:-15}"
+# The update guard: what an update may not do to a fork's data file.
+MIN_KEPT_PERCENT=80
+MAX_BYTES=$((2 * 1024 * 1024))
+WICAN_MAX_BYTES=$((20 * 1024 * 1024))
+# Forks let through the guard this run, after a human looked at the change.
+read -r -a ACCEPTED <<<"${ACCEPT:-}"
 
 DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
-forked=0; failed_in_a_row=0; fork_failed=(); deferred=0; creation_paused=0; synced=0; unchanged=0; sync_failed=(); mirrored=0; mirror_failed=()
+forked=0; failed_in_a_row=0; fork_failed=(); deferred=0; creation_paused=0; synced=0; unchanged=0; sync_failed=(); mirrored=0; mirror_failed=(); quarantined=()
 
 log() { printf '%s\n' "$*" >&2; }
 
@@ -85,6 +100,50 @@ for org in "${UPSTREAM_ORGS[@]}"; do
 done
 upstreams+=("${EXTRA_FORKS[@]}")
 log "  ${#upstreams[@]} upstream repositories"
+
+declare -A upstream_of=()
+for up in "${upstreams[@]}"; do upstream_of["$(fork_name "$up")"]="$up"; done
+
+# The data file of an upstream the app reads, and the jq expression counting
+# its entries. Empty for a repository the guard does not watch.
+guarded_file() {
+    case "$1" in
+        OBDb/*) printf '%s\t%s\t%s' "signalsets/v3/default.json" '[.commands[]?.signals[]?] | length' "$MAX_BYTES" ;;
+        meatpiHQ/wican-fw) printf '%s\t%s\t%s' "vehicle_profiles.json" '.cars | length' "$WICAN_MAX_BYTES" ;;
+    esac
+}
+
+# Succeeds when updating fork $1 from upstream $2 leaves its data file sound;
+# otherwise prints why. A fork with no data file yet has nothing to protect.
+guard_update() {
+    local name="$1" up="$2" spec file expr max dir old new old_count new_count
+    spec=$(guarded_file "$up")
+    [[ -z "$spec" ]] && return 0
+    IFS=$'\t' read -r file expr max <<<"$spec"
+    dir=$(mktemp -d)
+    curl -sfL --retry 3 -o "$dir/old" "https://raw.githubusercontent.com/$ARCHIVE_ORG/$name/HEAD/$file" || { rm -rf "$dir"; return 0; }
+    if ! curl -sfL --retry 3 -o "$dir/new" "https://raw.githubusercontent.com/$up/HEAD/$file"; then
+        rm -rf "$dir"; echo "$file removed upstream"; return 1
+    fi
+    if cmp -s "$dir/old" "$dir/new"; then rm -rf "$dir"; return 0; fi
+    new=$(wc -c < "$dir/new")
+    if (( new > max )); then rm -rf "$dir"; echo "$file grew to $new bytes"; return 1; fi
+    if ! new_count=$(jq "$expr" "$dir/new" 2>/dev/null); then
+        rm -rf "$dir"; echo "$file is no longer valid JSON"; return 1
+    fi
+    old_count=$(jq "$expr" "$dir/old" 2>/dev/null || echo 0)
+    rm -rf "$dir"
+    if (( new_count * 100 < old_count * MIN_KEPT_PERCENT )); then
+        echo "$file drops from $old_count to $new_count entries"; return 1
+    fi
+    return 0
+}
+
+is_accepted() {
+    local name="$1" a
+    for a in "${ACCEPTED[@]}"; do [[ "$a" == "$name" ]] && return 0; done
+    return 1
+}
 
 # Priority first, then everything else once.
 ordered=("${PRIORITY[@]}")
@@ -147,6 +206,12 @@ done
 log "Syncing forks"
 for name in "${!archive_branch[@]}"; do
     [[ "${archive_is_fork[$name]}" == "true" ]] || continue
+    [[ " ${OWNED[*]} " == *" $name "* ]] && continue
+    if [[ -n "${upstream_of[$name]+x}" ]] && ! is_accepted "$name" &&
+        ! reason=$(guard_update "$name" "${upstream_of[$name]}"); then
+        log "  $name: quarantined, $reason"; quarantined+=("$name: $reason")
+        continue
+    fi
     (( DRY_RUN )) && continue
     if out=$(api_write -X POST "repos/$ARCHIVE_ORG/$name/merge-upstream" -f branch="${archive_branch[$name]}"); then
         if grep -q '"merge_type":"none"' <<<"$out"; then unchanged=$((unchanged + 1)); else synced=$((synced + 1)); fi
@@ -169,8 +234,9 @@ done
     echo "| Left for the next run (creation limit) | $deferred |"
     echo "| Fork failures | ${#fork_failed[@]} |"
     echo "| Sync failures | ${#sync_failed[@]} |"
+    echo "| Quarantined (left as they were) | ${#quarantined[@]} |"
     echo "| Mirror failures | ${#mirror_failed[@]} |"
-    for list in fork_failed sync_failed mirror_failed; do
+    for list in fork_failed sync_failed mirror_failed quarantined; do
         declare -n items="$list"
         if (( ${#items[@]} )); then
             echo; echo "**${list/_/ }**"; echo
@@ -181,5 +247,5 @@ done
 } | tee -a "$summary" >&2
 
 # A sync failure is expected when an upstream vanishes, so only failures to
-# create something fail the run.
-(( ${#fork_failed[@]} + ${#mirror_failed[@]} == 0 ))
+# create something, and a quarantine, which needs a look, fail the run.
+(( ${#fork_failed[@]} + ${#mirror_failed[@]} + ${#quarantined[@]} == 0 ))

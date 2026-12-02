@@ -7,5 +7,5 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 token=$(gh auth token)
-docker run --rm -e GH_TOKEN="$token" -v "$PWD:/w:ro" -w /w alpine:3.20 \
-    sh -c 'apk add -q bash github-cli git >/dev/null && bash sync.sh "$@"' sh "$@"
+docker run --rm -e GH_TOKEN="$token" -e ACCEPT="${ACCEPT:-}" -v "$PWD:/w:ro" -w /w alpine:3.20 \
+    sh -c 'apk add -q bash github-cli git curl jq >/dev/null && bash sync.sh "$@"' sh "$@"

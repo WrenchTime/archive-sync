@@ -23,6 +23,16 @@ Then `dtc-catalog.sh` reads the YAML of the `OBDex` fork with Bun (`dtc-catalog.
 
 Then `obdb-matrix.sh` rebuilds `public/data/matrix_data.json` in the `obdb.community` fork from `signalsets/v3/default.json` of every repository in the archive (`obdb-matrix.ts`): one row per signal, the repository whole in `make` and an empty `model`. OBDb deleted `obdb.community` around 2026-11-16 and no longer publishes the file, so without this step new OBDb models never reach the app. It commits only when the index changed.
 
+## Protection against a damaged upstream
+
+The app reads the archive, so whatever reaches a fork reaches users. Three guards:
+
+- **Quarantine.** Before a fork of an OBDb repository or `wican-fw` is updated, `sync.sh` compares its data file (`signalsets/v3/default.json`, `vehicle_profiles.json`) with the upstream's. The fork stays where it is when the update would remove the file, leave it invalid JSON, push it over 2 MB (20 MB for WiCAN), or keep fewer than 80% of its entries. Quarantined forks are listed in the run summary and fail the run. Once the change has been looked at, run the workflow by hand with `accept` set to the fork names.
+- **Published catalogs.** `obdb-matrix.sh` and `dtc-catalog.sh` refuse to publish, and fail, when the index or the trouble-code catalog would lose more than 5% of its repositories, signals or codes. Run the workflow by hand with `accept_shrink` once it is understood.
+- **History.** Nothing here force-pushes: forks are fast-forwarded or merged, mirrors are pushed without `--force`, so every good state stays in git. To go back, `git revert` the damaging commits in the fork (or the published catalog) and push.
+
+`obdb.community` is no longer merged from upstream (`OWNED` in `sync.sh`): its only content the app reads is the index this archive writes.
+
 When an upstream disappears its fork stops syncing and keeps the last state it had, and the run lists it under sync failures without failing.
 
 To run it from a Mac instead, with your own `gh` login: `./run-local.sh` (Docker required; `--dry-run` works here too).

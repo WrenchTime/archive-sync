@@ -9,6 +9,14 @@ on:
         description: "List what would change, write nothing"
         type: boolean
         default: false
+      accept_shrink:
+        description: "Publish the OBDb index and DTC catalog even if they lose more than 5%, after looking at why"
+        type: boolean
+        default: false
+      accept:
+        description: "Quarantined forks to let through this run, space-separated, after looking at the change"
+        type: string
+        default: ""
 
 concurrency:
   group: archive-sync
@@ -26,6 +34,7 @@ jobs:
       - name: Sync
         env:
           GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+          ACCEPT: ${{ inputs.accept }}
         run: bash sync.sh ${{ inputs.dry_run && '--dry-run' || '' }}
       - uses: oven-sh/setup-bun@v2
         if: ${{ !cancelled() }}
@@ -35,6 +44,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+          ACCEPT_SHRINK: ${{ inputs.accept_shrink && '1' || '0' }}
         run: bash dtc-catalog.sh ${{ inputs.dry_run && '--dry-run' || '' }}
       # OBDb no longer publishes the index the app reads, so it is rebuilt
       # here from the archive's signalsets, after the sync brought them in.
@@ -42,4 +52,5 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+          ACCEPT_SHRINK: ${{ inputs.accept_shrink && '1' || '0' }}
         run: bash obdb-matrix.sh ${{ inputs.dry_run && '--dry-run' || '' }}
